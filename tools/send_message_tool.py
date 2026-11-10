@@ -229,12 +229,22 @@ def _handle_send(args):
     platform, pconfig, entry, err = _resolve_platform_config(platform_name, config)
     if err:
         return tool_error(err)
-    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.platforms.base import BasePlatformAdapter, _has_media_directives
     # Capture [[as_document]] before extract_media strips it (images keep original bytes via send_document).
     force_document_attachments = "[[as_document]]" in message
     media_files, cleaned_message = BasePlatformAdapter.extract_media(message)
     media_dropped: list = []
     media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=media_dropped)
+    # Unrecognized MEDIA:/[[audio_as_voice]] must not ship as plain text with success:true
+    # (cursor drop voice-send-silent-text-fallback — relative/extensionless MEDIA:).
+    if _has_media_directives(cleaned_message) and (
+        "MEDIA:" in cleaned_message or "[[audio_as_voice]]" in cleaned_message
+    ):
+        return tool_error(
+            "Unrecognized MEDIA attachment directive(s) left in message after extract_media — "
+            "refusing silent text fallback. Use an absolute path with a recognized extension "
+            "(e.g. MEDIA:/abs/path/file.ogg)."
+        )
     mirror_text = cleaned_message.strip() or _describe_media_for_mirror(media_files)
     used_home_channel = not chat_id
     if used_home_channel:
