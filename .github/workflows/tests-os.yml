@@ -109,6 +109,26 @@ jobs:
             timeout: 60
             slice: 2/2
     steps:
+      - name: Disable Defender real-time scanning
+        # Every python.exe / PowerShell spawn and every checkout, venv and temp write pays
+        # Defender's real-time scan; the runner is ephemeral and runs only this job, so the
+        # scan protects nothing. GitHub-hosted images already ship with it off (runner-images
+        # Configure-WindowsDefender.ps1); Blacksmith's may not. First, so checkout is not
+        # scanned either. Best effort: a refused change leaves the lane slower, not red.
+        # The install/update journeys (windows-install-update-e2e.yml, install-e2e-windows-run.yml,
+        # bootstrap-installer.yml) keep Defender on: they test what a user's machine does.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($p in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop; "excluded $p" }
+            catch { "::warning::Defender exclusion not applied for ${p}: $($_.Exception.Message)" }
+          }
+          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop }
+          catch { "::warning::Defender real-time monitoring not disabled: $($_.Exception.Message)" }
+          try { Get-MpComputerStatus | Format-List AMRunningMode, RealTimeProtectionEnabled, OnAccessProtectionEnabled }
+          catch { "Defender status unavailable: $($_.Exception.Message)" }
+
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -262,6 +282,19 @@ jobs:
     runs-on: blacksmith-8vcpu-windows-2025
     timeout-minutes: 25
     steps:
+      - name: Disable Defender real-time scanning
+        # Same step and rationale as os-tests above.
+        shell: pwsh
+        run: |
+          foreach ($p in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop; "excluded $p" }
+            catch { "::warning::Defender exclusion not applied for ${p}: $($_.Exception.Message)" }
+          }
+          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop }
+          catch { "::warning::Defender real-time monitoring not disabled: $($_.Exception.Message)" }
+          try { Get-MpComputerStatus | Format-List AMRunningMode, RealTimeProtectionEnabled, OnAccessProtectionEnabled }
+          catch { "Defender status unavailable: $($_.Exception.Message)" }
+
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
