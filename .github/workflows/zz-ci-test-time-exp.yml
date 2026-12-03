@@ -1,0 +1,17 @@
+name: TEMP ci-test-time experiment (delete before merge)
+
+# Temporary: runs only the OS test lanes on this experiment branch, without the slow E2E
+# lanes, to measure the Defender step on real runners. Never merged.
+on:
+  push:
+    branches: ['ci/test-time-exp']
+
+permissions:
+  contents: read
+
+jobs:
+  tests-os:
+    uses: ./.github/workflows/tests-os.yml
+    with:
+      e2e: false
+      e2e_upgrade: false
