@@ -638,6 +638,43 @@ class GatewayStartupMixin:
             logger.warning("Skipping auto-resume for %s: authorization check failed: %s", session_key, exc)
         return False
 
+    async def _settle_unauthorized_resume(self, entry) -> None:
+        """Unauthorized auto-resume skip must still close the durable turn.
+
+        Without a boundary, SE keeps ``worker_busy`` pinned until the 32m wedge tip
+        (OOM mid-inject: msgs 0→1, no shutdown stub, allowlist skip — 2026-12-03 e4236).
+        Clear ``resume_pending`` and append the failed-turn notice SE's dead_turn detector
+        already recognizes (``Your request was not processed.``).
+        """
+        from agent.turn_failure_copy import (
+            FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, OPEN_TURN_TAIL_ROLES,
+        )
+        key = getattr(entry, "session_key", None)
+        sid = getattr(entry, "session_id", None)
+        if key:
+            with suppress(Exception):
+                await self.async_session_store.clear_resume_pending(key)
+        if not sid:
+            return
+        try:
+            if await self.async_session_store.transcript_tail_role(sid) not in OPEN_TURN_TAIL_ROLES:
+                return
+            await self.async_session_store.append_to_transcript(sid, {
+                "role": "assistant",
+                "content": FAILED_TURN_NOTICE,
+                "timestamp": time.time(),
+                "display_kind": FAILED_TURN_DISPLAY_KIND,
+            })
+            logger.warning(
+                "Closed unauthorized resume-pending session %s with failed-turn boundary",
+                key or sid,
+            )
+        except Exception:
+            logger.debug(
+                "failed-turn boundary write failed for unauthorized resume %s",
+                key or sid, exc_info=True,
+            )
+
     def _schedule_resume_pending_sessions(self, platform=None) -> int:
         """Auto-continue fresh restart-interrupted sessions: synthesize an empty-text turn (the
         ``_is_resume_pending`` injection path owns the wording). Sessions whose adapter is offline stay
@@ -674,6 +711,10 @@ class GatewayStartupMixin:
                 )
                 continue
             if not self._resume_owner_authorized(entry.session_key, source):
+                # Do not leave resume_pending dangling with an open user/tool tail — SE wedges.
+                self._retain_background_task(
+                    asyncio.create_task(self._settle_unauthorized_resume(entry))
+                )
                 continue
             # Claim the slot *before* spawning so an inbound message arriving before the task's first
             # await queues instead of building a duplicate AIAgent.

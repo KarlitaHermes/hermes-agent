@@ -578,11 +578,18 @@ async def test_startup_auto_resume_skips_unauthorized_owner():
     inbound-message auth gate, so it re-checks _is_user_authorized here
     (issue #23778).  An unauthorized owner is skipped WITHOUT claiming a
     _running_agents slot or persisting one — the slot claim happens only
-    after this gate passes.
+    after this gate passes. The skip still settles the durable turn
+    (clear resume_pending + failed-turn boundary) so SE dead_turn can fire.
     """
     runner, adapter = make_restart_runner()
     runner._is_user_authorized = lambda _source: False
     runner._persist_active_agents = MagicMock()
+    settled: list[str] = []
+
+    async def _settle(entry):
+        settled.append(entry.session_key)
+
+    runner._settle_unauthorized_resume = _settle
     source = make_restart_source(chat_id="revoked-chat")
     pending_entry = SessionEntry(
         session_key="agent:main:telegram:dm:revoked-chat",
@@ -607,6 +614,7 @@ async def test_startup_auto_resume_skips_unauthorized_owner():
     # No slot was claimed and nothing was persisted for the skipped session.
     assert pending_entry.session_key not in runner._running_agents
     runner._persist_active_agents.assert_not_called()
+    assert settled == [pending_entry.session_key]
 
 
 @pytest.mark.asyncio
